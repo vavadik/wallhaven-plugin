@@ -429,10 +429,14 @@ history_append() {
     if [[ "$history_len" -ge "$HISTORY_SIZE" ]]; then
         local oldest_id
         oldest_id=$(printf '%s' "$state" | jq -r '.history[0]')
-        # Remove all cached files for this ID (any extension)
-        local old_file
-        old_file=$(id_to_path "$oldest_id")
-        [[ -n "$old_file" ]] && rm -f "$old_file"
+        # Drop oldest slot from the ring buffer. Only delete its cache file if we are
+        # not appending the same wallpaper id (sequential loop wraps can evict an older
+        # copy of the image we are about to show — deleting the file would break paths).
+        if [[ "$oldest_id" != "$new_id" ]]; then
+            local old_file
+            old_file=$(id_to_path "$oldest_id")
+            [[ -n "$old_file" ]] && rm -f "$old_file"
+        fi
         state=$(printf '%s' "$state" | jq '.history = .history[1:]')
     fi
 
