@@ -416,7 +416,7 @@ cmd_next() {
 
     local current_path
     current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
     print_state
 }
 
@@ -437,7 +437,7 @@ cmd_prev() {
 
     local current_path
     current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
     print_state
 }
 
@@ -459,7 +459,7 @@ cmd_restore() {
 
     local current_path
     current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
     print_state
 }
 

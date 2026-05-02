@@ -14,18 +14,33 @@ PluginComponent {
         return path || ""
     }
 
+    // ── Daemon state forwarded onto root ──────────────────────────────────────
+    // Components (popoutContent, bar pills) are instantiated in a context where
+    // child ids are not tracked reactively — only root.xxx properties are safe.
+    readonly property string currentPath: daemon.currentPath
+    readonly property string prevPath:    daemon.prevPath
+    readonly property string nextPath:    daemon.nextPath
+    readonly property bool   hasPrev:     daemon.hasPrev
+    readonly property bool   hasNext:     daemon.hasNext
+    readonly property bool   isFetching:  daemon.isFetching
+    readonly property bool   authError:   daemon.authError
+
+    function navigateNext() { daemon.navigateNext() }
+    function navigatePrev() { daemon.navigatePrev() }
+
+    // ── Save state ────────────────────────────────────────────────────────────
     property string _favDir:   expandPath(pluginData.favouritesPath ?? "~/Pictures/Wallhaven")
     property string saveState: ""   // "" | "saving" | "saved" | "error"
     property string saveError: ""
 
     function doSave() {
-        if (root.saveState === "saving" || !daemon.currentPath) return
+        if (root.saveState === "saving" || !root.currentPath) return
         root.saveState = "saving"
         root.saveError = ""
         saveProcess.command = [
             "bash", "-c",
             'mkdir -p "$1" && cp -- "$2" "$1/$(basename "$2")"',
-            "--", root._favDir, daemon.currentPath
+            "--", root._favDir, root.currentPath
         ]
         saveProcess.running = true
     }
@@ -102,7 +117,7 @@ PluginComponent {
 
             // Auth error banner
             Rectangle {
-                visible: daemon.authError
+                visible: root.authError
                 width: parent.width
                 height: authRow.implicitHeight + Theme.spacingS * 2
                 radius: Theme.cornerRadius
@@ -149,14 +164,14 @@ PluginComponent {
                     border.color: Theme.outlineLight
                     border.width: 1
                     clip:    true
-                    opacity: daemon.hasPrev ? 1.0 : 0.35
+                    opacity: root.hasPrev ? 1.0 : 0.35
 
                     CachingImage {
                         anchors.fill: parent
-                        imagePath: daemon.prevPath !== "" ? "file://" + daemon.prevPath : ""
+                        imagePath: root.prevPath !== "" ? "file://" + root.prevPath : ""
                         maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
-                        visible: daemon.hasPrev && daemon.prevPath !== ""
+                        visible: root.hasPrev && root.prevPath !== ""
                     }
 
                     DankIcon {
@@ -164,7 +179,7 @@ PluginComponent {
                         name: "image"
                         size: 24
                         color: Theme.surfaceVariantText
-                        visible: !daemon.hasPrev || daemon.prevPath === ""
+                        visible: !root.hasPrev || root.prevPath === ""
                     }
                 }
 
@@ -180,10 +195,10 @@ PluginComponent {
 
                     CachingImage {
                         anchors.fill: parent
-                        imagePath: daemon.currentPath !== "" ? "file://" + daemon.currentPath : ""
+                        imagePath: root.currentPath !== "" ? "file://" + root.currentPath : ""
                         maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
-                        visible: daemon.currentPath !== ""
+                        visible: root.currentPath !== ""
                     }
 
                     DankIcon {
@@ -191,7 +206,7 @@ PluginComponent {
                         name: "image"
                         size: 32
                         color: Theme.surfaceVariantText
-                        visible: daemon.currentPath === ""
+                        visible: root.currentPath === ""
                     }
                 }
 
@@ -207,28 +222,26 @@ PluginComponent {
 
                     CachingImage {
                         anchors.fill: parent
-                        imagePath: daemon.nextPath !== "" ? "file://" + daemon.nextPath : ""
+                        imagePath: root.nextPath !== "" ? "file://" + root.nextPath : ""
                         maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
-                        visible: !daemon.isFetching && daemon.hasNext && daemon.nextPath !== ""
+                        visible: !root.isFetching && root.hasNext && root.nextPath !== ""
                     }
 
-                    // Loading placeholder
                     DankIcon {
                         anchors.centerIn: parent
                         name: "hourglass_empty"
                         size: 24
                         color: Theme.surfaceVariantText
-                        visible: daemon.isFetching
+                        visible: root.isFetching
                     }
 
-                    // Empty placeholder
                     DankIcon {
                         anchors.centerIn: parent
                         name: "image"
                         size: 24
                         color: Theme.surfaceVariantText
-                        visible: !daemon.isFetching && (!daemon.hasNext || daemon.nextPath === "")
+                        visible: !root.isFetching && (!root.hasNext || root.nextPath === "")
                     }
                 }
             }
@@ -266,7 +279,7 @@ PluginComponent {
 
             // Info line
             Rectangle {
-                visible: daemon.currentPath !== ""
+                visible: root.currentPath !== ""
                 width:  parent.width
                 height: infoCol.implicitHeight + Theme.spacingS * 2
                 radius: Theme.cornerRadius
@@ -280,8 +293,8 @@ PluginComponent {
 
                     StyledText {
                         width: parent.width
-                        text: daemon.currentPath !== ""
-                            ? daemon.currentPath.split('/').pop().replace(/\.[^.]+$/, '')
+                        text: root.currentPath !== ""
+                            ? root.currentPath.split('/').pop().replace(/\.[^.]+$/, '')
                             : "—"
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.surfaceText
@@ -289,9 +302,9 @@ PluginComponent {
                     }
 
                     StyledText {
-                        text: (pluginData.sourceMode ?? "search") === "collection"
-                            ? "Collection · " + (pluginData.collectionLabel
-                                ?? pluginData.collectionId ?? "")
+                        text: (root.pluginData.sourceMode ?? "search") === "collection"
+                            ? "Collection · " + (root.pluginData.collectionLabel
+                                ?? root.pluginData.collectionId ?? "")
                             : "Search"
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.surfaceVariantText
@@ -308,21 +321,21 @@ PluginComponent {
                     width: (parent.width - Theme.spacingS) / 2
                     text: "Previous"
                     iconName: "skip_previous"
-                    enabled: daemon.hasPrev && !daemon.isFetching
+                    enabled: root.hasPrev && !root.isFetching
                     backgroundColor: Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
-                    textColor: daemon.hasPrev && !daemon.isFetching
+                    textColor: root.hasPrev && !root.isFetching
                         ? Theme.surfaceText : Theme.surfaceVariantText
-                    onClicked: daemon.navigatePrev()
+                    onClicked: root.navigatePrev()
                 }
 
                 DankButton {
                     width: (parent.width - Theme.spacingS) / 2
-                    text: daemon.isFetching ? "Loading…" : "Next"
-                    iconName: daemon.isFetching ? "" : "skip_next"
-                    enabled: !daemon.isFetching
+                    text: root.isFetching ? "Loading…" : "Next"
+                    iconName: root.isFetching ? "" : "skip_next"
+                    enabled: !root.isFetching
                     backgroundColor: Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
                     textColor: Theme.surfaceText
-                    onClicked: daemon.navigateNext()
+                    onClicked: root.navigateNext()
                 }
             }
 
@@ -336,7 +349,7 @@ PluginComponent {
                 iconName: root.saveState === "saved" ? "check"
                         : root.saveState === "error" ? "error"
                         : "favorite"
-                enabled: root.saveState === "" && daemon.currentPath !== ""
+                enabled: root.saveState === "" && root.currentPath !== ""
                 backgroundColor: root.saveState === "saved" ? Theme.withAlpha(Theme.primary, 0.2)
                                : root.saveState === "error" ? Theme.withAlpha(Theme.error, 0.15)
                                : Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
@@ -371,7 +384,7 @@ PluginComponent {
                 anchors.centerIn: parent
                 name: "image"
                 size: Theme.iconSize - 2
-                color: daemon.authError ? Theme.error : Theme.surfaceText
+                color: root.authError ? Theme.error : Theme.surfaceText
             }
         }
     }
@@ -385,7 +398,7 @@ PluginComponent {
                 anchors.centerIn: parent
                 name: "image"
                 size: Theme.iconSize - 2
-                color: daemon.authError ? Theme.error : Theme.surfaceText
+                color: root.authError ? Theme.error : Theme.surfaceText
             }
         }
     }
