@@ -1,0 +1,479 @@
+#!/usr/bin/bash
+# fetch-wallpaper <command> [--options]
+#
+# Commands:
+#   next      Advance to next image (fetch from API if at end of history)
+#   prev      Go back to previous image in history
+#   restore   Re-apply current image on startup; triggers first fetch if history is empty
+#   prefetch  Fetch and cache the next candidate without applying it
+#   info      Print current state without any side effects
+#
+# Options:
+#   --cache-dir <path>           Plugin cache directory (required)
+#   --mode <search|collection>   Source mode (default: search)
+#   --api-key <key>              Wallhaven API key (optional)
+#   --query <string>             Search query (search mode)
+#   --user <username>            Collection owner (collection mode)
+#   --collection-id <id>         Collection ID (collection mode)
+#   --purity <sfw|sketchy|nsfw>  Content filter (default: sfw)
+#   --sorting <value>            Sorting for search mode (default: random)
+#   --history-size <n>           Max history entries to keep (default: 10)
+#
+# Stdout (5 lines, for next/prev/restore/info):
+#   Line 1 — current image path  (empty if none)
+#   Line 2 — previous image path (empty if at start)
+#   Line 3 — next/prefetched path (empty if none ready)
+#   Line 4 — has_prev  (1 or 0)
+#   Line 5 — has_next_prefetched (1 or 0)
+#
+# For prefetch: stdout is the prefetched image path (single line).
+#
+# Exit codes: 0 success · 1 usage error · 2 network/API error · 3 auth error (401)
+
+set -euo pipefail
+
+WALLHAVEN_API="https://wallhaven.cc/api/v1"
+PROBE_TTL=3600  # seconds before re-fetching collection pagination metadata
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ---------- argument parsing ----------
+
+COMMAND="${1:?Error: command required (next|prev|restore|prefetch|info)}"
+shift
+
+CACHE_DIR=""
+MODE="search"
+API_KEY=""
+QUERY=""
+COLLECTION_USER=""
+COLLECTION_ID=""
+PURITY="sfw"
+SORTING="random"
+HISTORY_SIZE=10
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --cache-dir)      CACHE_DIR="$2";       shift 2 ;;
+        --mode)           MODE="$2";             shift 2 ;;
+        --api-key)        API_KEY="$2";          shift 2 ;;
+        --query)          QUERY="$2";            shift 2 ;;
+        --user)           COLLECTION_USER="$2";  shift 2 ;;
+        --collection-id)  COLLECTION_ID="$2";    shift 2 ;;
+        --purity)         PURITY="$2";           shift 2 ;;
+        --sorting)        SORTING="$2";          shift 2 ;;
+        --history-size)   HISTORY_SIZE="$2";     shift 2 ;;
+        *) echo "Error: unknown argument: $1" >&2; exit 1 ;;
+    esac
+done
+
+if [[ -z "$CACHE_DIR" ]]; then
+    echo "Error: --cache-dir is required" >&2
+    exit 1
+fi
+
+mkdir -p "$CACHE_DIR"
+STATE_FILE="$CACHE_DIR/state.json"
+
+# ---------- state helpers ----------
+
+state_read() {
+    if [[ ! -f "$STATE_FILE" ]]; then
+        printf '{"history":[],"currentIndex":-1}'
+        return
+    fi
+    jq '.' "$STATE_FILE" 2>/dev/null || printf '{"history":[],"currentIndex":-1}'
+}
+
+state_write() {
+    printf '%s' "$1" | jq -c '.' > "$STATE_FILE"
+}
+
+# Resolve a wallhaven ID to its cached file path (any extension).
+id_to_path() {
+    local id="$1"
+    # shellcheck disable=SC2207
+    local files=($(ls "${CACHE_DIR}/${id}."* 2>/dev/null)) || true
+    if [[ ${#files[@]} -gt 0 && -f "${files[0]}" ]]; then
+        echo "${files[0]}"
+    else
+        echo ""
+    fi
+}
+
+# ---------- API helpers ----------
+
+# Map purity setting to Wallhaven bitmask string (sfw=100, sketchy=010, nsfw=001).
+purity_bits() {
+    case "$PURITY" in
+        sketchy) echo "010" ;;
+        nsfw)    echo "001" ;;
+        *)       echo "100" ;;
+    esac
+}
+
+# Shared curl wrapper. Outputs response body.
+# Exits 3 on HTTP 401, 2 on other HTTP/network errors.
+api_request() {
+    local url="$1"
+    shift
+    local tmpbody
+    tmpbody=$(mktemp)
+    local http_code
+    http_code=$(curl -s --max-time 30 -w "%{http_code}" -o "$tmpbody" "$@" "$url") || {
+        rm -f "$tmpbody"
+        echo "Error: network request failed: $url" >&2
+        exit 2
+    }
+    local body
+    body=$(cat "$tmpbody")
+    rm -f "$tmpbody"
+
+    if [[ "$http_code" == "401" ]]; then
+        echo "Error: API key invalid or missing (HTTP 401)" >&2
+        exit 3
+    fi
+    if [[ "$http_code" != "200" ]]; then
+        echo "Error: API returned HTTP $http_code for $url" >&2
+        exit 2
+    fi
+
+    # Surface any API-level error messages
+    local api_err
+    api_err=$(printf '%s' "$body" | jq -r '.error // empty' 2>/dev/null || true)
+    if [[ -n "$api_err" ]]; then
+        echo "Error: Wallhaven API error: $api_err" >&2
+        exit 2
+    fi
+
+    printf '%s' "$body"
+}
+
+# ---------- search mode ----------
+
+# Fetch one random wallpaper via the search endpoint.
+# Outputs two lines: wallhaven_id and image_url.
+api_search() {
+    local purity
+    purity=$(purity_bits)
+
+    local url="${WALLHAVEN_API}/search?sorting=${SORTING}&purity=${purity}"
+    [[ -n "$API_KEY" ]] && url+="&apikey=${API_KEY}"
+
+    local curl_args=()
+    if [[ -n "$QUERY" ]]; then
+        curl_args+=(-G --data-urlencode "q=${QUERY}")
+    fi
+
+    local response
+    response=$(api_request "$url" "${curl_args[@]}")
+
+    local count
+    count=$(printf '%s' "$response" | jq '.data | length')
+    if [[ "$count" -eq 0 ]]; then
+        echo "Error: search returned no results" >&2
+        exit 2
+    fi
+
+    local idx=$(( RANDOM % count ))
+    printf '%s' "$response" | jq -r ".data[$idx].id"
+    printf '%s' "$response" | jq -r ".data[$idx].path"
+}
+
+# ---------- collection mode ----------
+
+# Fetch (or return cached) pagination metadata for the configured collection.
+# Updates state.json with the probe cache.
+# Outputs: last_page (single integer line).
+collection_probe() {
+    local probe_key="${COLLECTION_USER}/${COLLECTION_ID}:${PURITY}"
+    local state
+    state=$(state_read)
+
+    local cached_key cached_at now
+    cached_key=$(printf '%s' "$state" | jq -r '.collectionProbe.key // empty')
+    cached_at=$(printf '%s' "$state" | jq -r '.collectionProbe.fetchedAt // 0')
+    now=$(date +%s)
+
+    if [[ "$cached_key" == "$probe_key" && $(( now - cached_at )) -lt $PROBE_TTL ]]; then
+        printf '%s' "$state" | jq -r '.collectionProbe.lastPage'
+        return
+    fi
+
+    local purity
+    purity=$(purity_bits)
+    local url="${WALLHAVEN_API}/collections/${COLLECTION_USER}/${COLLECTION_ID}?page=1&purity=${purity}"
+    [[ -n "$API_KEY" ]] && url+="&apikey=${API_KEY}"
+
+    local response
+    response=$(api_request "$url")
+
+    local last_page
+    last_page=$(printf '%s' "$response" | jq '.meta.last_page')
+
+    local new_probe
+    new_probe=$(jq -n \
+        --arg  key "$probe_key" \
+        --argjson lp  "$last_page" \
+        --argjson ts  "$now" \
+        '{"key":$key,"lastPage":$lp,"fetchedAt":$ts}')
+
+    state=$(printf '%s' "$state" | jq --argjson p "$new_probe" '.collectionProbe = $p')
+    state_write "$state"
+
+    echo "$last_page"
+}
+
+# Fetch one random wallpaper from the collection using random-page strategy.
+# Outputs two lines: wallhaven_id and image_url.
+api_collection() {
+    local last_page
+    last_page=$(collection_probe)
+
+    local page=$(( RANDOM % last_page + 1 ))
+    local purity
+    purity=$(purity_bits)
+    local url="${WALLHAVEN_API}/collections/${COLLECTION_USER}/${COLLECTION_ID}?page=${page}&purity=${purity}"
+    [[ -n "$API_KEY" ]] && url+="&apikey=${API_KEY}"
+
+    local response
+    response=$(api_request "$url")
+
+    local count
+    count=$(printf '%s' "$response" | jq '.data | length')
+    if [[ "$count" -eq 0 ]]; then
+        echo "Error: collection page ${page} is empty" >&2
+        exit 2
+    fi
+
+    local idx=$(( RANDOM % count ))
+    printf '%s' "$response" | jq -r ".data[$idx].id"
+    printf '%s' "$response" | jq -r ".data[$idx].path"
+}
+
+# ---------- download ----------
+
+# Download an image to the cache dir if not already present.
+# Outputs the local file path.
+download_image() {
+    local id="$1" url="$2"
+    local ext="${url##*.}"
+    local dest="${CACHE_DIR}/${id}.${ext}"
+
+    if [[ ! -f "$dest" ]]; then
+        curl -sfL --max-time 120 -o "$dest" "$url" || {
+            rm -f "$dest"
+            echo "Error: failed to download image $url" >&2
+            exit 2
+        }
+    fi
+
+    echo "$dest"
+}
+
+# Dispatch to search or collection, download, and output "id" and "path" on separate lines.
+fetch_one() {
+    local info
+    if [[ "$MODE" == "collection" ]]; then
+        info=$(api_collection)
+    else
+        info=$(api_search)
+    fi
+
+    local id url
+    id=$(printf '%s' "$info" | head -1)
+    url=$(printf '%s' "$info" | tail -1)
+
+    local path
+    path=$(download_image "$id" "$url")
+
+    echo "$id"
+    echo "$path"
+}
+
+# ---------- history mutation ----------
+
+# Pure function: append new_id to history array in the given state JSON, trim oldest
+# entry (and its file) if the limit is exceeded, set currentIndex to the end.
+# Reads HISTORY_SIZE from env. Outputs updated state JSON.
+history_append() {
+    local state="$1" new_id="$2"
+
+    local history_len
+    history_len=$(printf '%s' "$state" | jq '.history | length')
+
+    if [[ "$history_len" -ge "$HISTORY_SIZE" ]]; then
+        local oldest_id
+        oldest_id=$(printf '%s' "$state" | jq -r '.history[0]')
+        # Remove all cached files for this ID (any extension)
+        local old_file
+        old_file=$(id_to_path "$oldest_id")
+        [[ -n "$old_file" ]] && rm -f "$old_file"
+        state=$(printf '%s' "$state" | jq '.history = .history[1:]')
+    fi
+
+    state=$(printf '%s' "$state" | jq \
+        --arg id "$new_id" \
+        '.history += [$id] | .currentIndex = (.history | length) - 1')
+
+    printf '%s' "$state"
+}
+
+# ---------- output ----------
+
+# Print the standard 5-line state block consumed by QML.
+print_state() {
+    local state
+    state=$(state_read)
+
+    local current_index history_len
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    history_len=$(printf '%s' "$state" | jq '.history | length')
+
+    local current_id="" prev_id="" next_id=""
+
+    if [[ "$current_index" -ge 0 && "$history_len" -gt 0 ]]; then
+        current_id=$(printf '%s' "$state" | jq -r ".history[$current_index] // empty")
+    fi
+
+    local prev_index=$(( current_index - 1 ))
+    if [[ "$prev_index" -ge 0 ]]; then
+        prev_id=$(printf '%s' "$state" | jq -r ".history[$prev_index] // empty")
+    fi
+
+    local next_index=$(( current_index + 1 ))
+    if [[ "$next_index" -lt "$history_len" ]]; then
+        next_id=$(printf '%s' "$state" | jq -r ".history[$next_index] // empty")
+    else
+        # Fall back to prefetched candidate
+        next_id=$(printf '%s' "$state" | jq -r '.prefetchedId // empty')
+    fi
+
+    local current_path prev_path next_path
+    current_path=$(id_to_path "$current_id")
+    prev_path=$(id_to_path "$prev_id")
+    next_path=$(id_to_path "$next_id")
+
+    local has_prev=0 has_next=0
+    [[ -n "$prev_path" ]] && has_prev=1
+    [[ -n "$next_path" ]] && has_next=1
+
+    printf '%s\n%s\n%s\n%s\n%s\n' \
+        "$current_path" "$prev_path" "$next_path" "$has_prev" "$has_next"
+}
+
+# ---------- commands ----------
+
+cmd_next() {
+    local state
+    state=$(state_read)
+    local current_index history_len
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    history_len=$(printf '%s' "$state" | jq '.history | length')
+
+    local next_index=$(( current_index + 1 ))
+
+    if [[ "$next_index" -lt "$history_len" ]]; then
+        # Advance within existing history — no network call needed
+        state=$(printf '%s' "$state" | jq --argjson i "$next_index" '.currentIndex = $i')
+        state_write "$state"
+    else
+        # Check if a prefetched image is ready
+        local prefetch_id
+        prefetch_id=$(printf '%s' "$state" | jq -r '.prefetchedId // empty')
+        local prefetch_path=""
+        [[ -n "$prefetch_id" ]] && prefetch_path=$(id_to_path "$prefetch_id")
+
+        if [[ -n "$prefetch_path" && -f "$prefetch_path" ]]; then
+            # Promote prefetch into history
+            state=$(printf '%s' "$state" | jq 'del(.prefetchedId)')
+            state=$(history_append "$state" "$prefetch_id")
+        else
+            # Fetch a fresh image from the API
+            local fetched
+            fetched=$(fetch_one)
+            local new_id
+            new_id=$(printf '%s' "$fetched" | head -1)
+            state=$(history_append "$state" "$new_id")
+        fi
+        state_write "$state"
+    fi
+
+    local current_path
+    current_path=$(print_state | head -1)
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    print_state
+}
+
+cmd_prev() {
+    local state
+    state=$(state_read)
+    local current_index
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+
+    if [[ "$current_index" -le 0 ]]; then
+        print_state
+        return
+    fi
+
+    local new_index=$(( current_index - 1 ))
+    state=$(printf '%s' "$state" | jq --argjson i "$new_index" '.currentIndex = $i')
+    state_write "$state"
+
+    local current_path
+    current_path=$(print_state | head -1)
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    print_state
+}
+
+cmd_restore() {
+    local state
+    state=$(state_read)
+    local history_len
+    history_len=$(printf '%s' "$state" | jq '.history | length')
+
+    if [[ "$history_len" -eq 0 ]]; then
+        # First run — fetch an initial image
+        local fetched
+        fetched=$(fetch_one)
+        local new_id
+        new_id=$(printf '%s' "$fetched" | head -1)
+        state=$(history_append "$state" "$new_id")
+        state_write "$state"
+    fi
+
+    local current_path
+    current_path=$(print_state | head -1)
+    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path"
+    print_state
+}
+
+cmd_prefetch() {
+    local fetched
+    fetched=$(fetch_one) || exit $?
+    local new_id new_path
+    new_id=$(printf '%s' "$fetched" | head -1)
+    new_path=$(printf '%s' "$fetched" | tail -1)
+
+    local state
+    state=$(state_read)
+    state=$(printf '%s' "$state" | jq --arg id "$new_id" '.prefetchedId = $id')
+    state_write "$state"
+
+    echo "$new_path"
+}
+
+cmd_info() {
+    print_state
+}
+
+# ---------- dispatch ----------
+
+case "$COMMAND" in
+    next)     cmd_next     ;;
+    prev)     cmd_prev     ;;
+    restore)  cmd_restore  ;;
+    prefetch) cmd_prefetch ;;
+    info)     cmd_info     ;;
+    *) echo "Error: unknown command: $COMMAND" >&2; exit 1 ;;
+esac

@@ -1,0 +1,15 @@
+{
+	"id": "wallhavenPlugin",
+	"type": "widget",
+	"name": "Wallhaven",
+	"description": "Fetches wallpapers from Wallhaven and sets them as the desktop background",
+	"version": "1.0.0",
+	"author": "Daniel-42-z",
+	"icon": "wallpaper",
+	"component": "./WallhavenWidget.qml",
+	"settings": "./WallhavenSettings.qml",
+	"permissions": [
+		"settings_read",
+		"settings_write"
+	]
+}

@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# set-wallpaper <image-path>
+# Applies a wallpaper via the DMS IPC interface.
+
+set -euo pipefail
+
+IMAGE_PATH="${1:?Error: image path required}"
+
+if [[ ! -f "$IMAGE_PATH" ]]; then
+    echo "Error: file not found: $IMAGE_PATH" >&2
+    exit 1
+fi
+
+dms ipc call wallpaper set "$IMAGE_PATH"
