@@ -9,20 +9,40 @@ PluginSettings {
     id: root
     pluginId: "wallhavenPlugin"
 
-    // ── local state ───────────────────────────────────────────────────────────
-    // hasApiKey is a binding so it re-evaluates whenever pluginData is replaced
-    // (which DMS does after any StringSetting save).
-    // sourceMode/purity/sorting are plain properties: initialised from pluginData
-    // on load, then updated eagerly on chip click so the UI reacts immediately.
-    property bool   hasApiKey:  !!(pluginData?.apiKey)
-    property string sourceMode: "search"
-    property string purity:     "sfw"
-    property string sorting:    "random"
+    // ── local mirror properties ───────────────────────────────────────────────
+    // PluginSettings has no pluginData object — all values come from loadValue().
+    // We mirror them here so chip/display bindings stay reactive.
+    property bool   hasApiKey:     false
+    property string sourceMode:    "search"
+    property string purity:        "sfw"
+    property string sorting:       "random"
+    property string collectionUser:  ""
+    property string collectionId:    ""
+    property string collectionLabel: ""
 
-    Component.onCompleted: {
-        root.sourceMode = pluginData?.sourceMode ?? "search"
-        root.purity     = pluginData?.purity     ?? "sfw"
-        root.sorting    = pluginData?.sorting    ?? "random"
+    function _sync() {
+        root.hasApiKey      = !!(root.loadValue("apiKey", ""))
+        root.sourceMode     = root.loadValue("sourceMode",     "search")
+        root.purity         = root.loadValue("purity",         "sfw")
+        root.sorting        = root.loadValue("sorting",        "random")
+        root.collectionUser  = root.loadValue("collectionUser",  "")
+        root.collectionId    = root.loadValue("collectionId",    "")
+        root.collectionLabel = root.loadValue("collectionLabel", "")
+    }
+
+    // Initial load (callLater so pluginService is already set)
+    Component.onCompleted: Qt.callLater(root._sync)
+
+    // Re-sync when pluginService is assigned by the host
+    onPluginServiceChanged: if (pluginService) Qt.callLater(root._sync)
+
+    // Re-sync when any setting changes (catches StringSetting saves like the API key)
+    Connections {
+        target: root.pluginService
+        enabled: root.pluginService !== null
+        function onPluginDataChanged(changedPluginId) {
+            if (changedPluginId === root.pluginId) root._sync()
+        }
     }
 
     // collection fetch state
@@ -30,16 +50,17 @@ PluginSettings {
     property string collectionsError:   ""
 
     function saveSetting(key, value) {
-        if (pluginService)
-            pluginService.savePluginData(root.pluginId, key, value)
-        // Eagerly mirror so the UI reacts without waiting for pluginData reassignment
-        if      (key === "sourceMode") root.sourceMode = value
-        else if (key === "purity")     root.purity     = value
-        else if (key === "sorting")    root.sorting    = value
+        root.saveValue(key, value)   // PluginSettings.saveValue — checks permissions + emits settingChanged
+        // Eagerly mirror so chips respond without waiting for the pluginDataChanged round-trip
+        if      (key === "sourceMode")      root.sourceMode      = value
+        else if (key === "purity")          root.purity          = value
+        else if (key === "sorting")         root.sorting         = value
+        else if (key === "collectionId")    root.collectionId    = value
+        else if (key === "collectionLabel") root.collectionLabel = value
     }
 
     function fetchCollections() {
-        const user = pluginData.collectionUser ?? ""
+        const user = root.collectionUser
         if (!user) return
         root.collectionsLoading = true
         root.collectionsError   = ""
@@ -54,7 +75,7 @@ PluginSettings {
             `,
             "--",
             user,
-            pluginData.apiKey ?? ""
+            root.loadValue("apiKey", "")
         ]
         collectionsProcess.running = true
     }
@@ -364,7 +385,7 @@ PluginSettings {
                 DankButton {
                     text:     root.collectionsLoading ? "Loading…" : "Load Collections"
                     iconName: root.collectionsLoading ? "" : "refresh"
-                    enabled:  !root.collectionsLoading && !!(pluginData.collectionUser)
+                    enabled:  !root.collectionsLoading && root.collectionUser !== ""
                     onClicked: root.fetchCollections()
                 }
 
@@ -379,7 +400,7 @@ PluginSettings {
 
             // currently selected collection label
             Rectangle {
-                visible: !!(pluginData.collectionId)
+                visible: root.collectionId !== ""
                 width:   parent.width
                 height:  selText.implicitHeight + Theme.spacingS * 2
                 radius:  Theme.cornerRadius
@@ -389,7 +410,7 @@ PluginSettings {
                     id: selText
                     anchors { left: parent.left; right: parent.right; top: parent.top
                               margins: Theme.spacingS }
-                    text: "Selected: " + (pluginData.collectionLabel ?? pluginData.collectionId ?? "")
+                    text: "Selected: " + (root.collectionLabel || root.collectionId || "")
                     font.pixelSize: Theme.fontSizeSmall
                     color: Theme.primary
                     elide: Text.ElideRight
@@ -409,7 +430,7 @@ PluginSettings {
                         width:  parent.width
                         height: 44
                         radius: Theme.cornerRadius
-                        color:  (pluginData.collectionId === collId) ?
+                        color:  (root.collectionId === collId) ?
                                 Theme.withAlpha(Theme.primary, 0.2) :
                                 collArea.containsMouse ?
                                 Theme.withAlpha(Theme.surfaceContainerHigh, 0.5) :
