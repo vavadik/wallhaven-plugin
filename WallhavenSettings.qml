@@ -9,11 +9,22 @@ PluginSettings {
     id: root
     pluginId: "wallhavenPlugin"
 
-    // ── derived state ────────────────────────────────────────────────────────
-    property bool   hasApiKey:    !!(pluginData.apiKey)
-    property string sourceMode:   pluginData.sourceMode   ?? "search"
-    property string purity:       pluginData.purity       ?? "sfw"
-    property string sorting:      pluginData.sorting      ?? "random"
+    // ── local state (not bound to pluginData — updated eagerly on save and
+    //   re-synced whenever pluginData is replaced by the host) ─────────────────
+    property bool   hasApiKey:  false
+    property string sourceMode: "search"
+    property string purity:     "sfw"
+    property string sorting:    "random"
+
+    function _sync() {
+        root.hasApiKey  = !!(pluginData?.apiKey)
+        root.sourceMode = pluginData?.sourceMode ?? "search"
+        root.purity     = pluginData?.purity     ?? "sfw"
+        root.sorting    = pluginData?.sorting    ?? "random"
+    }
+
+    Component.onCompleted:  root._sync()
+    onPluginDataChanged:    root._sync()
 
     // collection fetch state
     property bool   collectionsLoading: false
@@ -22,6 +33,10 @@ PluginSettings {
     function saveSetting(key, value) {
         if (pluginService)
             pluginService.savePluginData(root.pluginId, key, value)
+        // Eagerly mirror so the UI reacts without waiting for pluginData reassignment
+        if      (key === "sourceMode") root.sourceMode = value
+        else if (key === "purity")     root.purity     = value
+        else if (key === "sorting")    root.sorting    = value
     }
 
     function fetchCollections() {
@@ -122,6 +137,7 @@ PluginSettings {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
+                preventStealing: true
                 onClicked: Qt.openUrlExternally("https://wallhaven.cc/settings/account")
             }
         }
@@ -224,6 +240,7 @@ PluginSettings {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
+                        preventStealing: true
                         enabled: !parent.dis
                         onClicked: root.saveSetting("sourceMode", chipValue)
                     }
@@ -292,6 +309,7 @@ PluginSettings {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape:  Qt.PointingHandCursor
+                        preventStealing: true
                         onClicked:    root.saveSetting("sorting", chipValue)
                     }
                 }
@@ -425,6 +443,7 @@ PluginSettings {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape:  Qt.PointingHandCursor
+                            preventStealing: true
                             onClicked: {
                                 root.saveSetting("collectionId",    collId)
                                 root.saveSetting("collectionLabel", collLabel)
@@ -495,6 +514,7 @@ PluginSettings {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape:  Qt.PointingHandCursor
+                        preventStealing: true
                         enabled:      !parent.dis
                         onClicked:    root.saveSetting("purity", chipValue)
                     }
