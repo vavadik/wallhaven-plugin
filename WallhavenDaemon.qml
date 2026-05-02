@@ -87,6 +87,14 @@ Item {
         root.hasNext     = lines[4] === "1"
     }
 
+    function _applyPrefetchStdout(raw) {
+        const path = raw.trim()
+        if (path) {
+            root.nextPath = path
+            root.hasNext = true
+        }
+    }
+
     // ── startup ───────────────────────────────────────────────────────────────
     Component.onCompleted: {
         console.log("=== Wallhaven Plugin Started ===")
@@ -102,12 +110,16 @@ Item {
         id: mainProcess
         running: false
 
+        // Without waitForEnd, streamFinished can fire after the first read chunk — we only
+        // got line 1 of print_state and skipped parsing; prefetch (one line) still updated nextPath.
         stdout: StdioCollector {
-            onStreamFinished: root._parseMainOutput(text)
+            id: mainStdoutCollector
+            waitForEnd: true
         }
 
         onExited: exitCode => {
             root.isFetching = false
+            root._parseMainOutput(mainStdoutCollector.text)
             if (exitCode === 3) {
                 root.authError = true
                 console.log("Wallhaven: auth error — check API key (exit 3)")
@@ -128,18 +140,15 @@ Item {
         running: false
 
         stdout: StdioCollector {
-            onStreamFinished: {
-                const path = text.trim()
-                if (path) {
-                    root.nextPath = path
-                    root.hasNext  = true
-                }
-            }
+            id: prefetchStdoutCollector
+            waitForEnd: true
         }
 
         onExited: exitCode => {
             if (exitCode !== 0)
                 console.log("Wallhaven: prefetch error, exit code:", exitCode)
+            else
+                root._applyPrefetchStdout(prefetchStdoutCollector.text)
         }
     }
 
