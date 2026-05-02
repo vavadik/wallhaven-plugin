@@ -20,11 +20,27 @@ PluginSettings {
     property string collectionId:    ""
     property string collectionLabel: ""
 
+    function togglePurity(val) {
+        const parts = root.purity.split(',').filter(p => p.length > 0)
+        const idx   = parts.indexOf(val)
+        if (idx === -1) {
+            parts.push(val)
+        } else {
+            if (parts.length === 1) return   // keep at least one selected
+            parts.splice(idx, 1)
+        }
+        root.saveSetting("purity", parts.join(','))
+    }
+
     function _sync() {
-        root.hasApiKey      = !!(root.loadValue("apiKey", ""))
-        root.sourceMode     = root.loadValue("sourceMode",     "search")
-        root.purity         = root.loadValue("purity",         "sfw")
-        root.sorting        = root.loadValue("sorting",        "random")
+        const key = !!(root.loadValue("apiKey", ""))
+        root.hasApiKey  = key
+        root.sourceMode = root.loadValue("sourceMode", "search")
+        // Clamp to sfw-only when there is no API key
+        let p = root.loadValue("purity", "sfw")
+        if (!key) p = "sfw"
+        root.purity     = p
+        root.sorting    = root.loadValue("sorting",    "random")
         root.collectionUser  = root.loadValue("collectionUser",  "")
         root.collectionId    = root.loadValue("collectionId",    "")
         root.collectionLabel = root.loadValue("collectionLabel", "")
@@ -511,7 +527,7 @@ PluginSettings {
                 }
 
                 delegate: Rectangle {
-                    property bool sel: root.purity === chipValue
+                    property bool sel: root.purity.split(',').indexOf(chipValue) !== -1
                     property bool dis: chipValue !== "sfw" && !root.hasApiKey
 
                     width:  purText.implicitWidth + 24
@@ -536,7 +552,7 @@ PluginSettings {
                         cursorShape:  Qt.PointingHandCursor
                         preventStealing: true
                         enabled:      !parent.dis
-                        onClicked:    root.saveSetting("purity", chipValue)
+                        onClicked:    root.togglePurity(chipValue)
                     }
                 }
             }

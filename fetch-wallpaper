@@ -107,12 +107,19 @@ id_to_path() {
 # ---------- API helpers ----------
 
 # Map purity setting to Wallhaven bitmask string (sfw=100, sketchy=010, nsfw=001).
+# PURITY may be a comma-separated list, e.g. "sfw,sketchy".
 purity_bits() {
-    case "$PURITY" in
-        sketchy) echo "010" ;;
-        nsfw)    echo "001" ;;
-        *)       echo "100" ;;
-    esac
+    local sfw=0 sketchy=0 nsfw=0
+    IFS=',' read -ra _pvals <<< "$PURITY"
+    for _v in "${_pvals[@]}"; do
+        case "${_v// /}" in
+            sfw)     sfw=1 ;;
+            sketchy) sketchy=1 ;;
+            nsfw)    nsfw=1 ;;
+        esac
+    done
+    [[ $sfw -eq 0 && $sketchy -eq 0 && $nsfw -eq 0 ]] && sfw=1  # default to sfw
+    echo "${sfw}${sketchy}${nsfw}"
 }
 
 # Shared curl wrapper. Outputs response body.
