@@ -72,6 +72,9 @@ if [[ -z "$CACHE_DIR" ]]; then
     exit 1
 fi
 
+# Expand leading tilde so callers can pass ~/... paths safely
+CACHE_DIR="${CACHE_DIR/#~/$HOME}"
+
 mkdir -p "$CACHE_DIR"
 STATE_FILE="$CACHE_DIR/state.json"
 
@@ -227,6 +230,11 @@ collection_probe() {
 # Fetch one random wallpaper from the collection using random-page strategy.
 # Outputs two lines: wallhaven_id and image_url.
 api_collection() {
+    if [[ -z "$COLLECTION_USER" || -z "$COLLECTION_ID" ]]; then
+        echo "Error: collection mode requires --user and --collection-id" >&2
+        exit 1
+    fi
+
     local last_page
     last_page=$(collection_probe)
 

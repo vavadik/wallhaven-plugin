@@ -131,8 +131,14 @@ All downloaded images are stored in a plugin-owned temp directory:
 `state.json` schema:
 ```json
 {
-  "history": ["id1", "id2", "id3"],   // oldest → newest, max historySize entries
-  "currentIndex": 2                   // index into history array
+  "history":      ["id1", "id2", "id3"],   // oldest → newest, max historySize entries
+  "currentIndex": 2,                       // index into history array
+  "prefetchedId": "id4",                   // next candidate (not yet in history)
+  "collectionProbe": {                     // cached pagination metadata
+    "key": "user/collId:purity",
+    "lastPage": 156,
+    "fetchedAt": 1714600000
+  }
 }
 ```
 
@@ -180,10 +186,28 @@ Downloaded file: the `path` field in the API response provides the full-resoluti
 ### 3.4 `fetch-wallpaper` script interface
 
 ```
-fetch-wallpaper <config-args...>
+fetch-wallpaper <command> [--options]
 ```
-Outputs the local file path of the downloaded image on stdout.  
-Exits non-zero on API error; the QML layer logs the error and retries on the next interval.
+
+Commands: `next` · `prev` · `restore` · `prefetch` · `info`
+
+Required option: `--cache-dir <path>` (tilde-expanded)  
+Common: `--mode <search|collection>`, `--api-key <key>`, `--purity <sfw|sketchy|nsfw>`, `--history-size <n>`  
+Search: `--query <string>`, `--sorting <value>`  
+Collection: `--user <username>`, `--collection-id <id>`
+
+**Output for `next / prev / restore / info`** — 5 lines consumed by the QML daemon:
+```
+<current image path>
+<previous image path>
+<prefetched next path>
+<has_prev: 1|0>
+<has_next_prefetched: 1|0>
+```
+
+**Output for `prefetch`** — single line: downloaded image path.
+
+Exit codes: `0` success · `1` usage error · `2` network/API error · `3` auth error (HTTP 401)
 
 ### 3.5 `set-wallpaper` script interface
 
