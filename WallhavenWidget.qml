@@ -305,10 +305,17 @@ PluginComponent {
                     }
 
                     StyledText {
-                        text: (root.pluginData.sourceMode ?? "search") === "collection"
-                            ? "Collection · " + (root.pluginData.collectionLabel
-                                ?? root.pluginData.collectionId ?? "")
-                            : "Search"
+                        text: {
+                            if ((root.pluginData.sourceMode ?? "search") !== "collection")
+                                return "Search"
+                            const cr = root.pluginData.collectionRandom
+                            const random =
+                                cr === undefined || cr === true || cr === "true"
+                            const label = root.pluginData.collectionLabel
+                                ?? root.pluginData.collectionId ?? ""
+                            return random ? ("Collection · " + label)
+                                : ("Collection · " + label + " · in order")
+                        }
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.surfaceVariantText
                     }

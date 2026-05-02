@@ -393,6 +393,13 @@ PluginSettings {
                 placeholder:  "username"
             }
 
+            ToggleSetting {
+                settingKey:    "collectionRandom"
+                label:         "Random order"
+                description:   "When on, wallpapers are chosen at random from the collection. When off, they follow the collection’s API order (page by page, top to bottom)."
+                defaultValue:  true
+            }
+
             // fetch button + error
             Row {
                 width:   parent.width

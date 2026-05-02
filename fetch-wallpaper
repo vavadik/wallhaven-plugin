@@ -18,6 +18,7 @@
 #   --purity <sfw|sketchy|nsfw>  Content filter (default: sfw)
 #   --sorting <value>            Sorting for search mode (default: random)
 #   --history-size <n>           Max history entries to keep (default: 10)
+#   --collection-random <true|false>  Collection mode: random picks vs API order (default: true)
 #
 # Stdout (5 lines, for next/prev/restore/info):
 #   Line 1 — current image path  (empty if none)
@@ -51,18 +52,20 @@ COLLECTION_ID=""
 PURITY="sfw"
 SORTING="random"
 HISTORY_SIZE=10
+COLLECTION_RANDOM="true"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --cache-dir)      CACHE_DIR="$2";       shift 2 ;;
-        --mode)           MODE="$2";             shift 2 ;;
-        --api-key)        API_KEY="$2";          shift 2 ;;
-        --query)          QUERY="$2";            shift 2 ;;
-        --user)           COLLECTION_USER="$2";  shift 2 ;;
-        --collection-id)  COLLECTION_ID="$2";    shift 2 ;;
-        --purity)         PURITY="$2";           shift 2 ;;
-        --sorting)        SORTING="$2";          shift 2 ;;
-        --history-size)   HISTORY_SIZE="$2";     shift 2 ;;
+        --cache-dir)          CACHE_DIR="$2";       shift 2 ;;
+        --mode)               MODE="$2";             shift 2 ;;
+        --api-key)            API_KEY="$2";          shift 2 ;;
+        --query)              QUERY="$2";            shift 2 ;;
+        --user)               COLLECTION_USER="$2";  shift 2 ;;
+        --collection-id)      COLLECTION_ID="$2";    shift 2 ;;
+        --purity)             PURITY="$2";           shift 2 ;;
+        --sorting)            SORTING="$2";          shift 2 ;;
+        --history-size)       HISTORY_SIZE="$2";     shift 2 ;;
+        --collection-random)  COLLECTION_RANDOM="$2"; shift 2 ;;
         *) echo "Error: unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -236,7 +239,7 @@ collection_probe() {
 
 # Fetch one random wallpaper from the collection using random-page strategy.
 # Outputs two lines: wallhaven_id and image_url.
-api_collection() {
+api_collection_random() {
     if [[ -z "$COLLECTION_USER" || -z "$COLLECTION_ID" ]]; then
         echo "Error: collection mode requires --user and --collection-id" >&2
         exit 1
@@ -264,6 +267,112 @@ api_collection() {
     local idx=$(( RANDOM % count ))
     printf '%s' "$response" | jq -r ".data[$idx].id"
     printf '%s' "$response" | jq -r ".data[$idx].path"
+}
+
+# Ensure collectionSeq matches the active collection probe; reset cursor if not.
+collection_seq_sync() {
+    local state probe_key seq_key
+    state=$(state_read)
+    probe_key=$(printf '%s' "$state" | jq -r '.collectionProbe.key // empty')
+    seq_key=$(printf '%s' "$state" | jq -r '.collectionSeq.probeKey // empty')
+
+    if [[ -z "$probe_key" ]]; then
+        echo "Error: collection sequential mode requires a successful collection probe first" >&2
+        exit 2
+    fi
+
+    if [[ "$seq_key" != "$probe_key" ]]; then
+        state=$(printf '%s' "$state" | jq --arg pk "$probe_key" \
+            '.collectionSeq = {"probeKey": $pk, "page": 1, "idx": 0}')
+        state_write "$state"
+    fi
+}
+
+# Walk the collection in API order (page 1..last_page, index 0..per-page).
+# Persists the next cursor in state.json as collectionSeq { probeKey, page, idx }.
+# Outputs two lines: wallhaven_id and image_url.
+api_collection_sequential() {
+    if [[ -z "$COLLECTION_USER" || -z "$COLLECTION_ID" ]]; then
+        echo "Error: collection mode requires --user and --collection-id" >&2
+        exit 1
+    fi
+
+    local last_page
+    last_page=$(collection_probe)
+    collection_seq_sync
+
+    local state purity response count id img_path page idx
+    local guard=0
+    purity=$(purity_bits)
+
+    while [[ $guard -lt 80 ]]; do
+        guard=$(( guard + 1 ))
+        state=$(state_read)
+        page=$(printf '%s' "$state" | jq -r '.collectionSeq.page')
+        idx=$(printf '%s' "$state" | jq -r '.collectionSeq.idx')
+
+        local url="${WALLHAVEN_API}/collections/${COLLECTION_USER}/${COLLECTION_ID}?page=${page}&purity=${purity}"
+        [[ -n "$API_KEY" ]] && url+="&apikey=${API_KEY}"
+
+        response=$(api_request "$url")
+        count=$(printf '%s' "$response" | jq '.data | length')
+
+        if [[ "$count" -eq 0 ]]; then
+            page=$(( page + 1 ))
+            if [[ "$page" -gt "$last_page" ]]; then
+                page=1
+            fi
+            state=$(state_read)
+            state=$(printf '%s' "$state" | jq --argjson p "$page" \
+                '.collectionSeq.page = $p | .collectionSeq.idx = 0')
+            state_write "$state"
+            continue
+        fi
+
+        if [[ "$idx" -ge "$count" ]]; then
+            page=$(( page + 1 ))
+            idx=0
+            if [[ "$page" -gt "$last_page" ]]; then
+                page=1
+            fi
+            state=$(state_read)
+            state=$(printf '%s' "$state" | jq --argjson p "$page" \
+                '.collectionSeq.page = $p | .collectionSeq.idx = 0')
+            state_write "$state"
+            continue
+        fi
+
+        id=$(printf '%s' "$response" | jq -r ".data[$idx].id")
+        img_path=$(printf '%s' "$response" | jq -r ".data[$idx].path")
+
+        local next_page=$page next_idx=$(( idx + 1 ))
+        if [[ "$next_idx" -ge "$count" ]]; then
+            next_page=$(( page + 1 ))
+            next_idx=0
+            if [[ "$next_page" -gt "$last_page" ]]; then
+                next_page=1
+            fi
+        fi
+
+        probe_key=$(printf '%s' "$state" | jq -r '.collectionProbe.key // empty')
+        state=$(printf '%s' "$state" | jq --arg pk "$probe_key" --argjson np "$next_page" --argjson ni "$next_idx" \
+            '.collectionSeq = {"probeKey": $pk, "page": $np, "idx": $ni}')
+        state_write "$state"
+
+        printf '%s\n%s\n' "$id" "$img_path"
+        return
+    done
+
+    echo "Error: collection sequential walk exceeded iteration limit" >&2
+    exit 2
+}
+
+api_collection() {
+    if [[ "$COLLECTION_RANDOM" == "true" ]]; then
+        api_collection_random
+    else
+        api_collection_sequential
+    fi
 }
 
 # ---------- download ----------
@@ -464,6 +573,19 @@ cmd_restore() {
 }
 
 cmd_prefetch() {
+    local state current_index history_len
+    state=$(state_read)
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    history_len=$(printf '%s' "$state" | jq '.history | length')
+
+    # Sequential collection mode: only prefetch when viewing the newest history entry,
+    # otherwise we would advance the cursor while the user is browsing older wallpapers.
+    if [[ "$MODE" == "collection" && "$COLLECTION_RANDOM" == "false" ]] && [[ "$history_len" -gt 0 ]]; then
+        if [[ "$current_index" -lt $(( history_len - 1 )) ]]; then
+            exit 0
+        fi
+    fi
+
     local fetched
     fetched=$(fetch_one) || exit $?
     local new_id new_path

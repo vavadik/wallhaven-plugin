@@ -65,6 +65,10 @@ Item {
         } else {
             args.push("--user",          pd.collectionUser  ?? "")
             args.push("--collection-id", pd.collectionId    ?? "")
+            const cr = pd.collectionRandom
+            const collectionRandom =
+                cr === undefined || cr === true || cr === "true"
+            args.push("--collection-random", collectionRandom ? "true" : "false")
         }
 
         return args
