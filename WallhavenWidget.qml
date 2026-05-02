@@ -166,11 +166,12 @@ PluginComponent {
                     clip:    true
                     opacity: root.hasPrev ? 1.0 : 0.35
 
-                    CachingImage {
+                    Image {
                         anchors.fill: parent
-                        imagePath: root.prevPath !== "" ? "file://" + root.prevPath : ""
-                        maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: false
+                        source: root.prevPath !== "" ? "file://" + root.prevPath : ""
                         visible: root.hasPrev && root.prevPath !== ""
                     }
 
@@ -193,11 +194,12 @@ PluginComponent {
                     border.width: 2
                     clip:   true
 
-                    CachingImage {
+                    Image {
                         anchors.fill: parent
-                        imagePath: root.currentPath !== "" ? "file://" + root.currentPath : ""
-                        maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: false
+                        source: root.currentPath !== "" ? "file://" + root.currentPath : ""
                         visible: root.currentPath !== ""
                     }
 
@@ -220,11 +222,12 @@ PluginComponent {
                     border.width: 1
                     clip:   true
 
-                    CachingImage {
+                    Image {
                         anchors.fill: parent
-                        imagePath: root.nextPath !== "" ? "file://" + root.nextPath : ""
-                        maxCacheSize: 400
                         fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: false
+                        source: root.nextPath !== "" ? "file://" + root.nextPath : ""
                         visible: !root.isFetching && root.hasNext && root.nextPath !== ""
                     }
 
