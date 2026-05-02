@@ -75,7 +75,7 @@ Item {
     }
 
     function _parseMainOutput(text) {
-        const lines = text.trim().split('\n')
+        const lines = text.trim().split(/\n/).map(l => l.trimEnd().replace(/\r$/, ""))
         if (lines.length < 5) {
             console.log("Wallhaven: unexpected output length:", lines.length)
             return

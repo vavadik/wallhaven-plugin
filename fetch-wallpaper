@@ -405,8 +405,8 @@ fetch_one() {
     fi
 
     local id url
-    id=$(printf '%s' "$info" | head -1)
-    url=$(printf '%s' "$info" | tail -1)
+    id="${info%%$'\n'*}"
+    url="${info#*$'\n'}"
 
     local path
     path=$(download_image "$id" "$url")
@@ -449,13 +449,20 @@ history_append() {
 
 # ---------- output ----------
 
+# Apply desktop wallpaper if path is non-empty; never abort the caller (IPC may fail).
+apply_wallpaper() {
+    local p="$1"
+    [[ -z "$p" || ! -f "$p" ]] && return 0
+    "$SCRIPT_DIR/set-wallpaper" "$p" >/dev/null 2>&1 || true
+}
+
 # Print the standard 5-line state block consumed by QML.
 print_state() {
     local state
     state=$(state_read)
 
     local current_index history_len
-    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex // -1')
     history_len=$(printf '%s' "$state" | jq '.history | length')
 
     local current_id="" prev_id="" next_id=""
@@ -496,7 +503,7 @@ cmd_next() {
     local state
     state=$(state_read)
     local current_index history_len
-    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex // -1')
     history_len=$(printf '%s' "$state" | jq '.history | length')
 
     local next_index=$(( current_index + 1 ))
@@ -520,24 +527,24 @@ cmd_next() {
             # Fetch a fresh image from the API
             local fetched
             fetched=$(fetch_one)
-            local new_id
-            new_id=$(printf '%s' "$fetched" | head -1)
+            local new_id="${fetched%%$'\n'*}"
             state=$(history_append "$state" "$new_id")
         fi
         state_write "$state"
     fi
 
-    local current_path
-    current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
-    print_state
+    local state_out current_path
+    state_out=$(print_state)
+    current_path="${state_out%%$'\n'*}"
+    apply_wallpaper "$current_path"
+    printf '%s' "$state_out"
 }
 
 cmd_prev() {
     local state
     state=$(state_read)
     local current_index
-    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex // -1')
 
     if [[ "$current_index" -le 0 ]]; then
         print_state
@@ -548,10 +555,11 @@ cmd_prev() {
     state=$(printf '%s' "$state" | jq --argjson i "$new_index" '.currentIndex = $i')
     state_write "$state"
 
-    local current_path
-    current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
-    print_state
+    local state_out current_path
+    state_out=$(print_state)
+    current_path="${state_out%%$'\n'*}"
+    apply_wallpaper "$current_path"
+    printf '%s' "$state_out"
 }
 
 cmd_restore() {
@@ -564,22 +572,22 @@ cmd_restore() {
         # First run — fetch an initial image
         local fetched
         fetched=$(fetch_one)
-        local new_id
-        new_id=$(printf '%s' "$fetched" | head -1)
+        local new_id="${fetched%%$'\n'*}"
         state=$(history_append "$state" "$new_id")
         state_write "$state"
     fi
 
-    local current_path
-    current_path=$(print_state | head -1)
-    [[ -n "$current_path" ]] && "$SCRIPT_DIR/set-wallpaper" "$current_path" >/dev/null
-    print_state
+    local state_out current_path
+    state_out=$(print_state)
+    current_path="${state_out%%$'\n'*}"
+    apply_wallpaper "$current_path"
+    printf '%s' "$state_out"
 }
 
 cmd_prefetch() {
     local state current_index history_len
     state=$(state_read)
-    current_index=$(printf '%s' "$state" | jq -r '.currentIndex')
+    current_index=$(printf '%s' "$state" | jq -r '.currentIndex // -1')
     history_len=$(printf '%s' "$state" | jq '.history | length')
 
     # Sequential collection mode: only prefetch when viewing the newest history entry,
@@ -593,8 +601,8 @@ cmd_prefetch() {
     local fetched
     fetched=$(fetch_one) || exit $?
     local new_id new_path
-    new_id=$(printf '%s' "$fetched" | head -1)
-    new_path=$(printf '%s' "$fetched" | tail -1)
+    new_id="${fetched%%$'\n'*}"
+    new_path="${fetched#*$'\n'}"
 
     local state
     state=$(state_read)
