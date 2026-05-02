@@ -9,22 +9,21 @@ PluginSettings {
     id: root
     pluginId: "wallhavenPlugin"
 
-    // ── local state (not bound to pluginData — updated eagerly on save and
-    //   re-synced whenever pluginData is replaced by the host) ─────────────────
-    property bool   hasApiKey:  false
+    // ── local state ───────────────────────────────────────────────────────────
+    // hasApiKey is a binding so it re-evaluates whenever pluginData is replaced
+    // (which DMS does after any StringSetting save).
+    // sourceMode/purity/sorting are plain properties: initialised from pluginData
+    // on load, then updated eagerly on chip click so the UI reacts immediately.
+    property bool   hasApiKey:  !!(pluginData?.apiKey)
     property string sourceMode: "search"
     property string purity:     "sfw"
     property string sorting:    "random"
 
-    function _sync() {
-        root.hasApiKey  = !!(pluginData?.apiKey)
+    Component.onCompleted: {
         root.sourceMode = pluginData?.sourceMode ?? "search"
         root.purity     = pluginData?.purity     ?? "sfw"
         root.sorting    = pluginData?.sorting    ?? "random"
     }
-
-    Component.onCompleted:  root._sync()
-    onPluginDataChanged:    root._sync()
 
     // collection fetch state
     property bool   collectionsLoading: false
